@@ -1,0 +1,22 @@
+# Dependencies
+node_modules
+.pnp
+.pnp.*
+
+# Next.js build output
+.next/
+out/
+build/
+
+# Environment variables (keep .env.example tracked)
+.env
+.env*.local
+
+# Vercel
+.vercel
+
+# TypeScript & debug logs
+*.tsbuildinfo
+next-env.d.ts
+npm-debug.log*
+pnpm-debug.log*

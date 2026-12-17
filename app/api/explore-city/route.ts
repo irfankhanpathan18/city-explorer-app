@@ -1,18 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { CATEGORY_MAP, normalizeCategory } from '@/lib/categories'
+import { queryOverpassPlaces, searchCityNominatim } from '@/lib/osm'
+import type { PlaceItem } from '@/lib/types'
 
-const LAMATIC_API_URL = 'https://irfansorganization682-irfansproject889.lamatic.dev/graphql'
-const LAMATIC_API_KEY = 'lt-647d646f5c76f7fbdf15c23f43d46cf1'
-const FLOW_ID = '0402163d-f68d-4115-8b18-5be55add8c41'
-const PROJECT_ID = '9797b354-4769-4c94-a91e-f69f8c6a6f9f'
-
-interface Place {
-  name: string
-  description: string
-  category: string
-  rating?: number
-}
-
-interface LlamaticPlace {
+interface LamaticRawPlace {
   name?: string
   title?: string
   place_name?: string
@@ -20,11 +11,70 @@ interface LlamaticPlace {
   desc?: string
   category?: string
   type?: string
-  rating?: number
-  score?: number
 }
 
-async function exploreCityWithLamatic(city: string): Promise<Place[]> {
+function parseLamaticOutput(
+  output: unknown,
+  city: string,
+  centerLat: number,
+  centerLon: number
+): PlaceItem[] {
+  let parsed: unknown = output
+  if (typeof output === 'string') {
+    try {
+      parsed = JSON.parse(output)
+    } catch {
+      return []
+    }
+  }
+
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : typeof parsed === 'object' && parsed !== null && 'places' in parsed
+      ? (parsed as { places?: unknown }).places
+      : null
+
+  if (!Array.isArray(rawList)) return []
+
+  return rawList
+    .map((item, idx): PlaceItem | null => {
+      if (typeof item !== 'object' || item === null) return null
+      const raw = item as LamaticRawPlace
+      const name = raw.name || raw.title || raw.place_name
+      const description = raw.description || raw.desc
+      if (!name || !description) return null
+      const category = normalizeCategory(raw.category || raw.type)
+      return {
+        id: `lamatic-${city.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${idx}`,
+        name: String(name),
+        description: String(description),
+        category,
+        subCategory: CATEGORY_MAP[category].shortLabel,
+        city,
+        lat: centerLat,
+        lon: centerLon,
+        budget: CATEGORY_MAP[category].defaultBudget,
+        popularityScore: 80 - idx,
+        dataSource: 'lamatic',
+      }
+    })
+    .filter((p): p is PlaceItem => p !== null)
+}
+
+async function tryLamaticFlow(
+  city: string,
+  centerLat: number,
+  centerLon: number
+): Promise<PlaceItem[]> {
+  const apiUrl = process.env.LAMATIC_API_URL
+  const apiKey = process.env.LAMATIC_API_KEY
+  const flowId = process.env.LAMATIC_FLOW_ID
+  const projectId = process.env.LAMATIC_PROJECT_ID
+
+  if (!apiUrl || !apiKey || !flowId || !projectId) {
+    return []
+  }
+
   const query = `
     query ExecuteFlow($input: FlowInput!) {
       executeFlow(input: $input) {
@@ -33,256 +83,75 @@ async function exploreCityWithLamatic(city: string): Promise<Place[]> {
     }
   `
 
-  const variables = {
-    input: {
-      flow_id: FLOW_ID,
-      project_id: PROJECT_ID,
-      data: {
-        city_name: city,
-      },
-    },
-  }
-
   try {
-    const response = await fetch(LAMATIC_API_URL, {
+    const res = await fetch(apiUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${LAMATIC_API_KEY}`,
+        Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
         query,
-        variables,
+        variables: {
+          input: {
+            flow_id: flowId,
+            project_id: projectId,
+            data: { city_name: city },
+          },
+        },
       }),
+      signal: AbortSignal.timeout(8000),
     })
 
-    if (!response.ok) {
-      throw new Error(`HTTP error! status: ${response.status}`)
+    if (!res.ok) return []
+    const json = (await res.json()) as {
+      errors?: unknown
+      data?: { executeFlow?: { output?: unknown } }
     }
-
-    const data = await response.json()
-
-    if (data.errors) {
-      console.error('GraphQL errors:', data.errors)
-      return generateFallbackPlaces(city)
-    }
-
-    const output = data.data?.executeFlow?.output
-    if (!output) {
-      return generateFallbackPlaces(city)
-    }
-
-    const places = parsePlacesFromOutput(output)
-    return places.length > 0 ? places : generateFallbackPlaces(city)
-  } catch (error) {
-    console.error('Error calling Lamatic API:', error)
-    return generateFallbackPlaces(city)
-  }
-}
-
-function parsePlacesFromOutput(output: unknown): Place[] {
-  try {
-    let parsedOutput: unknown
-
-    if (typeof output === 'string') {
-      try {
-        parsedOutput = JSON.parse(output)
-      } catch {
-        return []
-      }
-    } else {
-      parsedOutput = output
-    }
-
-    if (Array.isArray(parsedOutput)) {
-      return parsedOutput
-        .map((item) => parsePlace(item))
-        .filter((place): place is Place => place !== null)
-    } else if (
-      typeof parsedOutput === 'object' &&
-      parsedOutput !== null &&
-      'places' in parsedOutput
-    ) {
-      const placesArray = (parsedOutput as { places?: unknown }).places
-      if (Array.isArray(placesArray)) {
-        return placesArray
-          .map((item) => parsePlace(item))
-          .filter((place): place is Place => place !== null)
-      }
-    }
-
-    return []
-  } catch (error) {
-    console.error('Error parsing output:', error)
+    if (json.errors || !json.data?.executeFlow?.output) return []
+    return parseLamaticOutput(json.data.executeFlow.output, city, centerLat, centerLon)
+  } catch (err) {
+    console.warn('Lamatic API error:', err)
     return []
   }
-}
-
-function parsePlace(item: unknown): Place | null {
-  if (typeof item !== 'object' || item === null) {
-    return null
-  }
-
-  const place = item as LlamaticPlace
-
-  const name = place.name || place.title || place.place_name
-  const description = place.description || place.desc
-  const category = place.category || place.type || 'landmark'
-
-  if (!name || !description) {
-    return null
-  }
-
-  return {
-    name: String(name),
-    description: String(description),
-    category: String(category),
-    rating: place.rating || place.score,
-  }
-}
-
-function generateFallbackPlaces(city: string): Place[] {
-  const fallbackData: Record<string, Place[]> = {
-    paris: [
-      {
-        name: 'Eiffel Tower',
-        description: 'Iconic iron lattice tower offering panoramic views of the city',
-        category: 'landmark',
-        rating: 4.8,
-      },
-      {
-        name: 'Louvre Museum',
-        description: 'World-renowned art museum housing the Mona Lisa and thousands of masterpieces',
-        category: 'museum',
-        rating: 4.7,
-      },
-      {
-        name: 'Arc de Triomphe',
-        description: 'Monumental arch celebrating military victories with stunning vistas',
-        category: 'historical',
-        rating: 4.6,
-      },
-      {
-        name: 'Notre-Dame Cathedral',
-        description: 'Magnificent Gothic cathedral with remarkable architectural details',
-        category: 'historical',
-        rating: 4.7,
-      },
-      {
-        name: 'Sacré-Cœur Basilica',
-        description: 'White-domed basilica perched on Montmartre hill with spiritual ambiance',
-        category: 'temple',
-        rating: 4.6,
-      },
-      {
-        name: 'Versailles Palace',
-        description: 'Opulent royal residence with magnificent gardens and halls of mirrors',
-        category: 'historical',
-        rating: 4.7,
-      },
-    ],
-    tokyo: [
-      {
-        name: 'Senso-ji Temple',
-        description: 'Ancient Buddhist temple with iconic red lantern and traditional atmosphere',
-        category: 'temple',
-        rating: 4.6,
-      },
-      {
-        name: 'Tokyo Skytree',
-        description: 'Tallest structure offering 360-degree views of the metropolitan landscape',
-        category: 'landmark',
-        rating: 4.5,
-      },
-      {
-        name: 'Meiji Shrine',
-        description: 'Serene Shinto shrine surrounded by lush forest in the city center',
-        category: 'temple',
-        rating: 4.7,
-      },
-      {
-        name: 'Shibuya Crossing',
-        description: 'World-famous pedestrian crossing known for organized chaos and energy',
-        category: 'cultural',
-        rating: 4.5,
-      },
-      {
-        name: 'Tsukiji Outer Market',
-        description: 'Bustling seafood market offering fresh sushi and authentic Japanese street food',
-        category: 'market',
-        rating: 4.6,
-      },
-      {
-        name: 'Imperial Palace East Gardens',
-        description: 'Beautiful traditional Japanese gardens with historic significance',
-        category: 'park',
-        rating: 4.5,
-      },
-    ],
-    default: [
-      {
-        name: 'City Center',
-        description: 'Explore the vibrant heart of the city with shops, restaurants, and culture',
-        category: 'cultural',
-        rating: 4.4,
-      },
-      {
-        name: 'Local Markets',
-        description: 'Discover authentic local goods, food, and traditions at bustling markets',
-        category: 'market',
-        rating: 4.3,
-      },
-      {
-        name: 'Historic District',
-        description: 'Walk through historic streets and discover architectural heritage',
-        category: 'historical',
-        rating: 4.5,
-      },
-      {
-        name: 'City Museum',
-        description: 'Learn about local history, art, and culture in this comprehensive museum',
-        category: 'museum',
-        rating: 4.4,
-      },
-      {
-        name: 'Parks & Recreation',
-        description: 'Relax in beautiful parks and green spaces perfect for outdoor activities',
-        category: 'park',
-        rating: 4.3,
-      },
-      {
-        name: 'Local Cuisine Hotspot',
-        description: 'Experience authentic local flavors at popular dining establishments',
-        category: 'restaurant',
-        rating: 4.4,
-      },
-    ],
-  }
-
-  const normalizedCity = city.toLowerCase().trim()
-  return fallbackData[normalizedCity] || fallbackData.default
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json()
-    const { city } = body
+    const body = (await request.json()) as { city?: string }
+    const city = body.city?.trim()
 
-    if (!city || typeof city !== 'string') {
-      return NextResponse.json(
-        { error: 'City name is required' },
-        { status: 400 }
-      )
+    if (!city) {
+      return NextResponse.json({ error: 'City name is required' }, { status: 400 })
     }
 
-    const places = await exploreCityWithLamatic(city)
+    const geo = await searchCityNominatim(city, 1)
+    const centerLat = geo[0]?.lat ?? 18.5204
+    const centerLon = geo[0]?.lon ?? 73.8567
+    const resolvedCity = geo[0]?.name ?? city
 
-    return NextResponse.json({ places })
+    const [lamaticPlaces, osmResult] = await Promise.all([
+      tryLamaticFlow(resolvedCity, centerLat, centerLon),
+      queryOverpassPlaces({
+        lat: centerLat,
+        lon: centerLon,
+        city: resolvedCity,
+        country: geo[0]?.country,
+        limit: 24,
+      }),
+    ])
+
+    const places = lamaticPlaces.length > 0 ? lamaticPlaces : osmResult.places
+
+    return NextResponse.json({
+      city: resolvedCity,
+      country: geo[0]?.country,
+      center: { lat: centerLat, lon: centerLon },
+      usedDemoFallback: lamaticPlaces.length === 0 && osmResult.usedDemoFallback,
+      places,
+    })
   } catch (error) {
     console.error('Error in explore-city route:', error)
-    return NextResponse.json(
-      { error: 'Failed to explore city' },
-      { status: 500 }
-    )
+    return NextResponse.json({ error: 'Failed to explore city' }, { status: 500 })
   }
 }

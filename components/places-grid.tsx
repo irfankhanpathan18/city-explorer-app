@@ -1,77 +1,68 @@
 'use client'
 
-import { Card } from '@/components/ui/card'
+import { PlaceCard } from '@/components/place-card'
+import { normalizeCategory } from '@/lib/categories'
+import type { PlaceItem } from '@/lib/types'
 
-interface Place {
+interface LegacyPlaceInput {
+  id?: string
   name: string
   description: string
   category: string
   rating?: number
+  city?: string
+  lat?: number
+  lon?: number
 }
 
 interface PlacesGridProps {
-  places: Place[]
+  places: Array<PlaceItem | LegacyPlaceInput>
+  selectedPlaceId?: string | null
+  onSelectPlace?: (place: PlaceItem) => void
+  maxItems?: number
 }
 
-export function PlacesGrid({ places }: PlacesGridProps) {
-  const categoryIcons: Record<string, string> = {
-    museum: '🏛️',
-    restaurant: '🍽️',
-    park: '🌳',
-    landmark: '🗿',
-    temple: '🏮',
-    market: '🛍️',
-    beach: '🏖️',
-    mountain: '⛰️',
-    historical: '📜',
-    cultural: '🎭',
-    default: '📍',
+function toPlaceItem(input: PlaceItem | LegacyPlaceInput, index: number): PlaceItem {
+  if ('lat' in input && 'lon' in input && 'dataSource' in input) {
+    return input as PlaceItem
   }
+  const category = normalizeCategory(input.category)
+  return {
+    id: input.id || `place-${index}-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+    name: input.name,
+    description: input.description,
+    category,
+    city: input.city || 'Selected City',
+    lat: input.lat ?? 18.5204,
+    lon: input.lon ?? 73.8567,
+    budget: 'moderate',
+    rating: input.rating,
+    popularityScore: 70,
+    dataSource: 'demo',
+  }
+}
 
-  const getCategoryIcon = (category: string) => {
-    const normalizedCategory = category.toLowerCase()
-    return (
-      categoryIcons[normalizedCategory] || categoryIcons['default']
-    )
-  }
+export function PlacesGrid({
+  places,
+  selectedPlaceId,
+  onSelectPlace,
+  maxItems,
+}: PlacesGridProps) {
+  const list = maxItems ? places.slice(0, maxItems) : places
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-      {places.slice(0, 6).map((place, index) => (
-        <Card
-          key={index}
-          className="group relative overflow-hidden bg-card/50 backdrop-blur-sm border-border/40 hover:border-cyan-500/50 transition-all duration-300 hover:shadow-lg hover:shadow-cyan-500/10"
-        >
-          <div className="p-6">
-            <div className="flex items-start justify-between mb-4">
-              <div className="text-4xl">{getCategoryIcon(place.category)}</div>
-              {place.rating && (
-                <div className="flex items-center gap-1 bg-yellow-500/10 px-2 py-1 rounded-lg">
-                  <span className="text-yellow-500">⭐</span>
-                  <span className="text-sm font-semibold text-yellow-600">
-                    {place.rating}
-                  </span>
-                </div>
-              )}
-            </div>
-            <h3 className="text-lg font-bold text-foreground mb-2 group-hover:text-cyan-500 transition-colors">
-              {place.name}
-            </h3>
-            <p className="text-sm text-muted-foreground mb-4 line-clamp-3">
-              {place.description}
-            </p>
-            <div className="flex items-center justify-between">
-              <span className="inline-block px-3 py-1 bg-cyan-500/10 text-cyan-600 text-xs font-semibold rounded-full capitalize">
-                {place.category}
-              </span>
-              <span className="text-cyan-500 group-hover:translate-x-1 transition-transform">
-                →
-              </span>
-            </div>
-          </div>
-          <div className="absolute inset-0 bg-gradient-to-br from-cyan-500/0 to-blue-600/0 group-hover:from-cyan-500/5 group-hover:to-blue-600/5 transition-all duration-300 pointer-events-none" />
-        </Card>
-      ))}
+      {list.map((raw, index) => {
+        const place = toPlaceItem(raw, index)
+        return (
+          <PlaceCard
+            key={place.id}
+            place={place}
+            isSelected={selectedPlaceId === place.id}
+            onSelect={onSelectPlace}
+          />
+        )
+      })}
     </div>
   )
 }
